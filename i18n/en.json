@@ -1,0 +1,18 @@
+{
+  "tooltip.level": "Alienware lights: %1%",
+  "tooltip.off": "Alienware lights are off",
+  "tooltip.unknown": "Alienware lights: state unknown",
+  "tooltip.missing": "Alienware lights: controller not found",
+  "panel.title": "Alienware lights",
+  "panel.off": "Off",
+  "panel.level": "%1%",
+  "panel.full": "100%",
+  "status.off": "Chassis lighting is off",
+  "status.level": "Brightness: %1%",
+  "status.unknown": "Brightness: unknown",
+  "status.missing": "Controller not found",
+  "error.command": "Could not change the lights",
+  "error.parse": "Could not read the lights state",
+  "error.empty": "alien-lights-ctl is not installed or returned nothing",
+  "panel.hint": "Left click toggles. Right click opens this panel."
+}

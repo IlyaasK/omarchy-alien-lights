@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "ilyaas.alien-lights",
+  "name": "Alien Lights",
+  "version": "1.0.0",
+  "author": "IlyaasK",
+  "description": "Turn the Alienware chassis lighting off, on, or dim from the bar",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Alien Lights",
+    "description": "Control Alienware AW-ELC chassis lighting",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

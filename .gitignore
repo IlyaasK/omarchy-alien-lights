@@ -1,0 +1,5 @@
+build/
+spec/tla2tools.jar
+spec/states/
+.deepsec/
+*.o

@@ -1,0 +1,4 @@
+# Permit the active desktop user to open the Alienware AW-ELC controller.
+# GROUP is deliberately unset: Arch and Omarchy have no plugdev group, and a
+# missing group would make udev skip the rule, including the uaccess tag.
+SUBSYSTEM=="usb", ATTR{idVendor}=="187c", ATTR{idProduct}=="0550", MODE="0660", TAG+="uaccess"
