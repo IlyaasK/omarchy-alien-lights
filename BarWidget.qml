@@ -5,80 +5,64 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// Alienware chassis lighting for the bar.
-//
-// The helper (`alien-lights-ctl`) owns the explicit state machine and the
-// persisted cache; this widget only renders the state it reports and sends
-// one validated command per click. It never builds a shell string.
+// Alienware chassis lighting for the bar. The helper owns USB, validation and
+// the persisted state; this widget renders one status and sends one command.
 BarWidget {
   id: root
   moduleName: "ilyaas.alien-lights"
 
   readonly property string helper: Quickshell.env("HOME") + "/.local/bin/alien-lights-ctl"
 
-  // Mirrors the helper's persisted state.
-  property string mode: "unknown"
+  // Last state reported by the helper: -1 unknown, 0 off, 1..100 brightness.
   property int brightness: -1
-  property int zones: 0
   property bool present: true
   property bool busy: false
   property bool popupOpen: false
   property string lastError: ""
 
-  readonly property bool lightsOff: mode === "off"
-  readonly property string glyph: lightsOff ? "\u{F0E4F}" : "\u{F06E8}"
-
-  readonly property string tooltipText: {
+  readonly property string stateText: {
     if (!present)
-      return strings.t("tooltip.missing")
-    if (mode === "unknown")
-      return strings.t("tooltip.unknown")
-    if (mode === "off")
-      return strings.t("tooltip.off")
-    return strings.t("tooltip.level").arg(Commons.I18n.formatNumber(brightness))
+      return strings.t("state.missing")
+    if (brightness < 0)
+      return strings.t("state.unknown")
+    if (brightness === 0)
+      return strings.t("state.off")
+    return strings.t("state.level").arg(Commons.I18n.formatNumber(brightness))
   }
 
-  readonly property string statusText: {
-    if (!present)
-      return strings.t("status.missing")
-    if (mode === "unknown")
-      return strings.t("status.unknown")
-    if (mode === "off")
-      return strings.t("status.off")
-    return strings.t("status.level").arg(Commons.I18n.formatNumber(brightness))
-  }
+  readonly property string tooltipText: lastError !== "" ? strings.t("tooltip.error") : stateText
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   function close() { popupOpen = false }
 
   function refresh() {
-    if (busy || statusProc.running)
+    if (busy || helperProc.running)
       return
-    statusProc.running = true
+    helperProc.processStarted = false
+    helperProc.command = [helper, "--json", "status"]
+    helperProc.running = true
   }
 
   function run(command, value) {
-    if (busy)
+    if (busy || helperProc.running)
       return
     busy = true
     lastError = ""
-    if (value === undefined)
-      cmdProc.command = [helper, command]
-    else
-      cmdProc.command = [helper, command, String(value)]
-    cmdProc.running = true
+    helperProc.processStarted = false
+    helperProc.command = value === undefined
+      ? [helper, "--json", command]
+      : [helper, "--json", command, String(value)]
+    helperProc.running = true
   }
 
-  // Output is a single JSON object from our own helper. Validate every
-  // field before it reaches a binding or a Text element.
+  // Validate the helper's JSON object before any field reaches a binding.
   function applyOutput(raw) {
     const text = String(raw || "").trim()
     if (text === "") {
       lastError = strings.t("error.empty")
       return
     }
-
     let data
     try {
       data = JSON.parse(text)
@@ -86,26 +70,24 @@ BarWidget {
       lastError = strings.t("error.parse")
       return
     }
-    if (!data || typeof data !== "object") {
+    if (!data || typeof data !== "object" || Array.isArray(data) ||
+        typeof data.ok !== "boolean" || typeof data.present !== "boolean" ||
+        typeof data.brightness !== "number" || !isFinite(data.brightness) ||
+        data.brightness < -1 || data.brightness > 100 ||
+        data.brightness !== Math.round(data.brightness)) {
       lastError = strings.t("error.parse")
       return
     }
-    if (data.ok !== true) {
+
+    present = data.present
+    brightness = data.brightness
+    if (data.ok) {
+      lastError = ""
+    } else {
       lastError = (typeof data.error === "string" && data.error.length > 0)
         ? data.error.slice(0, 180)
         : strings.t("error.command")
-      return
     }
-
-    lastError = ""
-    if (typeof data.mode === "string")
-      mode = data.mode
-    if (typeof data.brightness === "number" && isFinite(data.brightness))
-      brightness = Math.round(data.brightness)
-    if (typeof data.present === "boolean")
-      present = data.present
-    if (typeof data.zones === "number" && isFinite(data.zones))
-      zones = Math.round(data.zones)
   }
 
   implicitWidth: button.implicitWidth
@@ -114,23 +96,18 @@ BarWidget {
   Component.onCompleted: refresh()
 
   Process {
-    id: statusProc
-    command: [root.helper, "status", "--json"]
+    id: helperProc
+    property bool processStarted: false
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyOutput(text)
     }
-    onExited: function(exitCode) {
-      if (exitCode !== 0 && root.lastError === "")
-        root.lastError = strings.t("error.command")
-    }
-  }
-
-  Process {
-    id: cmdProc
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: root.applyOutput(text)
+    onStarted: processStarted = true
+    onRunningChanged: {
+      if (!running && !processStarted) {
+        root.busy = false
+        root.lastError = strings.t("error.empty")
+      }
     }
     onExited: function(exitCode) {
       root.busy = false
@@ -143,14 +120,18 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: root.glyph
-    opacity: root.busy ? 0.55 : 1
+    text: root.brightness === 0 ? "\u{F0E4F}" : "\u{F06E8}"
+    dimmed: root.busy || !root.present
+    active: root.lastError !== ""
     tooltipText: root.tooltipText
     onPressed: function(mouseButton) {
-      if (mouseButton === Qt.RightButton)
+      if (mouseButton === Qt.RightButton) {
         root.popupOpen = !root.popupOpen
-      else if (mouseButton === Qt.LeftButton)
+        if (root.popupOpen)
+          root.refresh()
+      } else if (mouseButton === Qt.LeftButton) {
         root.run("toggle")
+      }
     }
   }
 
@@ -179,7 +160,7 @@ BarWidget {
 
       Text {
         textFormat: Text.PlainText
-        text: root.statusText
+        text: root.stateText
         color: Commons.Color.popups.text
         font.family: Style.font.family
         font.pixelSize: Style.font.body
@@ -193,10 +174,10 @@ BarWidget {
 
           Button {
             required property int modelData
-            text: modelData === 0 ? strings.t("panel.off") : (modelData === 100 ? strings.t("panel.full") : strings.t("panel.level").arg(Commons.I18n.formatNumber(modelData)))
+            text: modelData === 0 ? strings.t("panel.off") : modelData + "%"
             horizontalPadding: Style.space(6)
             bordered: true
-            selected: root.mode !== "unknown" && root.brightness === modelData
+            selected: root.present && root.brightness === modelData
             onClicked: root.run("dim", modelData)
           }
         }

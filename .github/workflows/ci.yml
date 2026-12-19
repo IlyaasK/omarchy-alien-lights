@@ -18,16 +18,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libusb-1.0-0-dev jq
 
-      - name: Build
-        run: make
+      - name: Build with warnings as errors
+        run: make clean && make CFLAGS="-O2 -g -Werror"
 
-      - name: State machine tests (no hardware)
-        run: make test
+      - name: Checks (state model + CLI behavior, no hardware)
+        run: make check
 
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: TLA+ model check
-        run: make tla
+      - name: Sanitizers (ASan + UBSan)
+        run: make clean && make test SANITIZE="-fsanitize=address,undefined -fno-omit-frame-pointer"

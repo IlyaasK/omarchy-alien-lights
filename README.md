@@ -1,133 +1,109 @@
-# Alien Lights for Omarchy
+# Alien Lights
 
-A bar widget for the LED ring and chassis lighting on the Alienware Aurora
-ACT1250, plus a small C helper that talks to the Dell/Alienware **AW-ELC**
-lighting controller (`187c:0550`) without Alienware Command Center.
+A bar widget and small C helper for the Alienware Aurora ACT1250 chassis
+lighting controller (AW-ELC, `187c:0550`).
 
-- **Left click** the lightbulb: off ⇄ back to the last non-zero level.
-- **Right click**: a card with Off / 10% / 25% / 50% / 100% and any error.
-- No Python at runtime, no shell interpolation, no root prompt per click.
-- An explicit state machine and a TLA+ model of it.
+![Alien Lights open on the Omarchy bar](preview.png)
 
+- **Left click** the bulb: off ⇄ the last non-zero level.
+- **Right click**: Off / 10% / 25% / 50% / 100%, with any error shown.
+- Runs as your desktop user. One udev rule gives access once; every click
+  talks straight to USB with no root prompt, Python, or shell command.
 
 ## Install
 
-Requirements: Omarchy 4.x, a C compiler, `pkg-config`, `libusb` headers,
-`jq` only for the test suite.
+Requirements: Omarchy 4.x, a C compiler, `make`, `pkg-config`, and the
+`libusb` headers. Runtime needs `libusb` and udev (both already on Omarchy);
+`jq` is only needed for the tests.
+
+With the Omarchy plugin manager:
+
+```sh
+omarchy plugin add https://github.com/IlyaasK/omarchy-alien-lights --yes
+~/.config/omarchy/plugins/ilyaas.alien-lights/install.sh
+```
+
+Or from a clone:
 
 ```sh
 git clone https://github.com/IlyaasK/omarchy-alien-lights.git
 cd omarchy-alien-lights
-./install.sh          # helper -> ~/.local/bin, widget -> ~/.config/omarchy/plugins
-sudo ./install-udev.sh
+./install.sh
 ```
 
-The udev rule grants the active desktop user access to the controller
-(`TAG+="uaccess"`). If the widget still says the controller is not
-writable, unplug/replug the controller or log out and back in.
+Both paths build the helper to `~/.local/bin/alien-lights-ctl`, install
+`/etc/udev/rules.d/60-alienware-aw-elc.rules` (asking for `sudo` once if it
+is missing or out of date), and put the widget on the right of the bar. If the
+widget still says the controller is missing, log out and back in, or
+power-cycle the machine once. To update a clone, run
+`git pull && ./install.sh && omarchy restart shell` so the running bar loads
+the new QML. If installed with `omarchy plugin add`, run
+`omarchy plugin update ilyaas.alien-lights`, then
+`~/.config/omarchy/plugins/ilyaas.alien-lights/install.sh`, then
+`omarchy restart shell`.
 
-Put it on the bar explicitly if `install.sh` did not:
+## Remove
 
 ```sh
-omarchy bar put ilyaas.alien-lights --section right
+omarchy plugin disable ilyaas.alien-lights
+rm -rf ~/.config/omarchy/plugins/ilyaas.alien-lights
+rm -f ~/.local/bin/alien-lights-ctl
+rm -rf "${XDG_STATE_HOME:-$HOME/.local/state}/alien-lights"
+sudo rm -f /etc/udev/rules.d/60-alienware-aw-elc.rules
+sudo udevadm control --reload-rules
+omarchy restart shell
 ```
 
 ## CLI
 
 ```sh
-alien-lights-ctl off            # all segments to zero
-alien-lights-ctl on             # 100%
-alien-lights-ctl dim 25
 alien-lights-ctl toggle
-alien-lights-ctl status --json
+alien-lights-ctl off
+alien-lights-ctl on
+alien-lights-ctl dim 25
+alien-lights-ctl --json status
 ```
 
-`status` never invents a brightness: the controller has no readback, so it
-reports the persisted last commanded state. `--simulate` exercises the
-state machine without USB (used by the tests).
+`status` is read-only and reports the last commanded state, because the
+controller has no brightness readback. State is one signed integer in
+`$XDG_STATE_HOME/alien-lights/state` (normally
+`~/.local/state/alien-lights/state`): `0` unknown, `1..100` on, `-1..-100`
+off with the restore level as `abs(value)`. The directory is `0700`, the
+file `0600`, replaced atomically (`mkstemp`, `fsync`, `rename`), and commands
+take an exclusive `flock` so concurrent clicks serialize.
 
-State lives in `$XDG_STATE_HOME/alien-lights/state` (usually
-`~/.local/state/alien-lights/state`), mode 0600, written atomically.
+## Controller notes
 
-## Performance, measured
+- Writes are three 33-byte dim reports covering the ACT1250's 70 zones
+  (28 zones per report), spaced 15 ms as OpenRGB does, each checked against
+  the controller's echoed reply. A failed non-zero write tries to turn all
+  zones off; if the write or that fallback fails, the cached state becomes
+  unknown.
+- `status` opens the USB device without claiming the interface, so it does
+  not interrupt anything. Measured before the stress test below: status
+  3–4 ms; 50 rapid toggles with 0 failures and a 113–127 ms average;
+  another series had median 127 ms (range 52–162 ms).
+- The controller is rate-sensitive. In testing, a 5 ms delay and about 80
+  rapid scripted toggles stopped acknowledging, then failed with timeout/I/O
+  errors and the controller disappeared from USB. Avoid hammering it with
+  scripts; normal bar clicks are far slower.
 
-The reference Python CLI starts in **38 ms** before it touches USB and then
-sleeps a fixed **70 ms** after every controller report. This helper starts
-in **0.44 ms** (50 runs, `--simulate status`) and polls for the
-acknowledgement instead of sleeping a fixed delay, so a real command is one
-report plus a few milliseconds of polling.
-
-| Path                              | Measured / expected |
-|-----------------------------------|---------------------|
-| Python `--version` (startup only) | 38 ms               |
-| C helper `--simulate status`      | 0.44 ms             |
-| C helper real command             | ~15–30 ms (USB ack) |
-
-**On the "assembly" ask:** this is C, not assembly. The latency is a USB
-control transfer and the controller's own response time; hand-written
-assembly cannot beat the kernel's USB stack here, and would grow the
-codebase instead of halving it. The honest wins are the ones above:
-process startup, no fixed sleeps and a cached segment count. There is no
-credible 1000x to claim, and the numbers are reproducible with the test
-suite.
-
-## State machine
-
-The controller state is `unknown | off | dim(p) | on`, with `unknown` and
-`off` restoring `last_nonzero` on toggle. The process pipeline is
-`idle → pending → applied → idle`, with explicit `ApplyFail` and
-`SaveFail` edges. The cache is only updated after the controller
-acknowledges a write. See [docs/state-machines.md](docs/state-machines.md)
-for the tables and Mermaid diagrams.
-
-## Formal model
-
-[`spec/AlienLights.tla`](spec/AlienLights.tla) models command begin, USB
-apply success/failure, fail-dark, persistence success/failure, restart and
-read-only refresh. TLC checks:
-
-- `CacheIsLastApplied` — the cache only moves after an acknowledged write.
-- `TrustedHardwareMatchesCache` — an idle, error-free cache matches hardware.
-- `DiskMatchesCache` — disk/cache divergence is never silent.
-- `NoPendingWithoutCommand`, `ToggleFromOff`, `ToggleFromOn`.
+## Tests
 
 ```sh
-./spec/run-tlc.sh
+make test          # no hardware; uses a fake USB backend
+make clean && make test SANITIZE="-fsanitize=address,undefined"
 ```
 
-Current result: **79,986 states generated, 9,918 distinct, no error**, depth
-12 (TLC 2.19, `Brightnesses = {0,10,25,50,100}`, `MaxZones = 8`). The model
-abstracts the 70-segment count to a smaller bound; segment count is checked
-for range, not lighting behaviour.
-
-This is a verified design, not a verified binary. The C implementation is
-kept line-by-line close to the model, and the simulate tests cover the
-same transitions, but no C-level proof (e.g. Frama-C/refinement) is claimed.
-
-## Security
-
-- No shell is involved anywhere: the widget runs fixed argv arrays, the
-  helper validates every number and mode, and QML displays all helper text
-  as `Text.PlainText`.
-- State file: 0600, atomically replaced, state directory 0700 and checked
-  for symlinks/foreign ownership, `flock` serialises commands.
-- The udev rule is scoped to vendor/product `187c:0550` and uses `uaccess`.
-- See [docs/security-review.md](docs/security-review.md) for the threat
-  model and the scan results.
-
-## Development
-
-```sh
-make            # build
-make test       # state machine + concurrency tests, no hardware
-make tla        # download tla2tools.jar and run TLC
-./install.sh    # local install
-```
+`tests/state_test.c` exhaustively checks all 201 states × all commands and
+levels (123,818 assertions). `tests/run.sh` covers the CLI, JSON contract,
+corrupt/legacy state files, permissions, save failure, fail-dark, missing or
+denied controller, and concurrent toggles. `make` warnings use
+`-Wall -Wextra -Wpedantic -Wswitch-enum`.
 
 ## Credits and licence
 
-GPL-3.0-or-later. The AW-ELC protocol was learned from
-[JakeLaney/alien-lights](https://github.com/JakeLaney/alien-lights) (also
-GPL-3.0-or-later), OpenRGB's Alienware controller, and AlienFX-Aurora.
-The C transport and state machine are a rewrite, not a copy; the wire
-format is the same.
+GPL-3.0-or-later. The AW-ELC wire protocol was learned from
+[JakeLaney/alien-lights](https://github.com/JakeLaney/alien-lights)
+(GPL-3.0-or-later), OpenRGB, and AlienFX-Aurora. The code is a rewrite; the
+report format is the same.
