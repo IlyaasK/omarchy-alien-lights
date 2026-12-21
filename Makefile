@@ -44,7 +44,7 @@ install: $(TARGET)
 test: $(CLI_TEST) $(STATE_TEST)
 	ALIEN_LIGHTS_CTL=$(CLI_TEST) STATE_TEST=$(STATE_TEST) ./tests/run.sh
 
-check: test
+check: all test
 	bash -n install.sh tests/run.sh
 
 clean:

@@ -95,16 +95,28 @@ static void emit_result(int json, int brightness, int ok, int present,
     fputs("}\n", stdout);
 }
 
+static int64_t wait_seconds(int64_t wait_ms)
+{
+    if (wait_ms <= 0)
+        return 1;
+    if (wait_ms > INT64_MAX - 999)
+        return wait_ms / 1000;
+    return (wait_ms + 999) / 1000;
+}
+
 static int run_status(int json, const char *state_dir)
 {
     light_state_t state;
+    char boot_id[STATE_BOOT_ID_MAX + 1];
     char err[256] = {0};
-    int present = 1;
+    int64_t now_ms = 0;
 
     state_init(&state);
-    (void)state_load(state_dir, &state);
+    if (state_now_ms(&now_ms) == 0 &&
+        state_boot_id(boot_id, sizeof(boot_id)) == 0)
+        (void)state_load(state_dir, now_ms, boot_id, &state);
     awelc_result_t result = awelc_probe(err, sizeof(err));
-    present = result != AWELC_NOT_FOUND;
+    int present = result != AWELC_NOT_FOUND;
     if (result != AWELC_OK && result != AWELC_NOT_FOUND) {
         emit_result(json, state_brightness(&state), 0, present, err);
         return EXIT_ERROR;
@@ -117,8 +129,9 @@ static int run_command(int json, const char *state_dir,
                        light_command_t command, int value)
 {
     light_state_t state;
-    light_state_t next;
+    char boot_id[STATE_BOOT_ID_MAX + 1];
     char err[512] = {0};
+    int64_t now_ms = 0;
     int target;
     int lock_fd = state_lock(state_dir);
 
@@ -129,12 +142,61 @@ static int run_command(int json, const char *state_dir,
         emit_result(json, -1, 0, 1, err);
         return EXIT_ERROR;
     }
-    (void)state_load(state_dir, &state);
+    if (state_now_ms(&now_ms) != 0 ||
+        state_boot_id(boot_id, sizeof(boot_id)) != 0) {
+        emit_result(json, -1, 0, 1, "cannot read monotonic clock");
+        close(lock_fd);
+        return EXIT_ERROR;
+    }
+
+    switch (state_load(state_dir, now_ms, boot_id, &state)) {
+    case STATE_OK:
+    case STATE_MISSING:
+    case STATE_NEW_BOOT:
+        break;
+    case STATE_CORRUPT:
+        state_init(&state);
+        state_rate_reset(&state, now_ms);
+        if (state_save(state_dir, &state, boot_id) != 0) {
+            snprintf(err, sizeof(err), "cannot save state: %s",
+                     strerror(errno));
+        } else {
+            snprintf(err, sizeof(err), "state reset; try again in %llds",
+                     (long long)wait_seconds(STATE_RATE_INTERVAL_MS));
+        }
+        emit_result(json, -1, 0, 1, err);
+        close(lock_fd);
+        return EXIT_ERROR;
+    case STATE_UNSAFE:
+        snprintf(err, sizeof(err), "cannot read state: %s", strerror(errno));
+        emit_result(json, -1, 0, 1, err);
+        close(lock_fd);
+        return EXIT_ERROR;
+    }
+
     if (state_target(&state, command, value, &target) != 0) {
         emit_result(json, state_brightness(&state), 0, 1,
                     "invalid command for state");
         close(lock_fd);
         return EXIT_USAGE;
+    }
+
+    int64_t retry_ms = state_rate_retry_ms(&state, now_ms);
+    if (retry_ms > 0) {
+        snprintf(err, sizeof(err), "rate limit exceeded; try again in %llds",
+                 (long long)wait_seconds(retry_ms));
+        emit_result(json, state_brightness(&state), 0, 1, err);
+        close(lock_fd);
+        return EXIT_ERROR;
+    }
+
+    /* Persist the consumed write slot before opening USB (fail closed). */
+    state_rate_consume(&state, now_ms);
+    if (state_save(state_dir, &state, boot_id) != 0) {
+        snprintf(err, sizeof(err), "cannot save state: %s", strerror(errno));
+        emit_result(json, state_brightness(&state), 0, 1, err);
+        close(lock_fd);
+        return EXIT_ERROR;
     }
 
     awelc_result_t result = awelc_set_brightness(target, err, sizeof(err));
@@ -146,12 +208,17 @@ static int run_command(int json, const char *state_dir,
         return EXIT_ERROR;
     }
 
-    next = state;
+    if (result == AWELC_WRITE_FAILED_OFF || result == AWELC_WRITE_UNKNOWN) {
+        int64_t done_ms = now_ms;
+        (void)state_now_ms(&done_ms);
+        state_rate_backoff(&state, done_ms);
+    }
+
     int achieved = result == AWELC_OK                ? target
                    : result == AWELC_WRITE_FAILED_OFF ? 0
                                                       : -1;
-    state_update(&next, achieved);
-    int saved = state_save(state_dir, &next) == 0;
+    state_update(&state, achieved);
+    int saved = state_save(state_dir, &state, boot_id) == 0;
     int ok = result == AWELC_OK && saved;
     if (!ok) {
         if (result == AWELC_OK)
@@ -163,7 +230,7 @@ static int run_command(int json, const char *state_dir,
                      "; state could not be saved");
         }
     }
-    emit_result(json, state_brightness(&next), ok, present, ok ? NULL : err);
+    emit_result(json, state_brightness(&state), ok, present, ok ? NULL : err);
     close(lock_fd);
     return ok ? EXIT_OK : EXIT_ERROR;
 }

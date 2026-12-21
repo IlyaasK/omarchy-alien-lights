@@ -65,12 +65,13 @@ alien-lights-ctl --json status
 ```
 
 `status` is read-only and reports the last commanded state, because the
-controller has no brightness readback. State is one signed integer in
+controller has no brightness readback. State lives in one file,
 `$XDG_STATE_HOME/alien-lights/state` (normally
-`~/.local/state/alien-lights/state`): `0` unknown, `1..100` on, `-1..-100`
-off with the restore level as `abs(value)`. The directory is `0700`, the
-file `0600`, replaced atomically (`mkstemp`, `fsync`, `rename`), and commands
-take an exclusive `flock` so concurrent clicks serialize.
+`~/.local/state/alien-lights/state`), holding the signed level (`0` unknown,
+`1..100` on, `-1..-100` off with the restore level as `abs(value)`) plus the
+boot ID and monotonic write budget (`CLOCK_BOOTTIME`). The directory is
+`0700`, the file `0600`, replaced atomically (`mkstemp`, `fsync`, `rename`),
+and write commands take an exclusive `flock` so concurrent clicks serialize.
 
 ## Controller notes
 
@@ -85,8 +86,12 @@ take an exclusive `flock` so concurrent clicks serialize.
   another series had median 127 ms (range 52–162 ms).
 - The controller is rate-sensitive. In testing, a 5 ms delay and about 80
   rapid scripted toggles stopped acknowledging, then failed with timeout/I/O
-  errors and the controller disappeared from USB. Avoid hammering it with
-  scripts; normal bar clicks are far slower.
+  errors and the controller disappeared from USB. To keep sustained writes
+  far below that threshold across invocations, the helper enforces a
+  persisted token bucket before opening USB: a burst of up to 6 writes, then
+  at most 1 write every 2 s (30/min), plus a 6 s backoff after any hardware
+  write failure. Excess writes fail fast without touching USB; normal bar
+  clicks stay well inside the burst.
 
 ## Tests
 
@@ -96,9 +101,11 @@ make clean && make test SANITIZE="-fsanitize=address,undefined"
 ```
 
 `tests/state_test.c` exhaustively checks all 201 states × all commands and
-levels (123,818 assertions). `tests/run.sh` covers the CLI, JSON contract,
-corrupt/legacy state files, permissions, save failure, fail-dark, missing or
-denied controller, and concurrent toggles. `make` warnings use
+levels plus the GCRA rate-limit math, backoff, boot-ID reset, and file-safety
+checks. `tests/run.sh` covers the CLI, JSON contract, corrupt/legacy/symlinked
+state files, permissions, pre- and post-USB save failures, fail-dark, missing
+or denied controller, real-clock cross-invocation rate limiting, and
+concurrent toggles. `make` warnings use
 `-Wall -Wextra -Wpedantic -Wswitch-enum`.
 
 ## Credits and licence

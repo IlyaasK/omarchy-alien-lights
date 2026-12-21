@@ -19,6 +19,8 @@ BarWidget {
   property bool busy: false
   property bool popupOpen: false
   property string lastError: ""
+  property bool runningWrite: false
+  property bool errorFromWrite: false
 
   readonly property string stateText: {
     if (!present)
@@ -34,11 +36,15 @@ BarWidget {
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
-  function close() { popupOpen = false }
+  function close() {
+    popupOpen = false
+    errorFromWrite = false
+  }
 
   function refresh() {
     if (busy || helperProc.running)
       return
+    runningWrite = false
     helperProc.processStarted = false
     helperProc.command = [helper, "--json", "status"]
     helperProc.running = true
@@ -48,6 +54,8 @@ BarWidget {
     if (busy || helperProc.running)
       return
     busy = true
+    runningWrite = true
+    errorFromWrite = false
     lastError = ""
     helperProc.processStarted = false
     helperProc.command = value === undefined
@@ -82,8 +90,12 @@ BarWidget {
     present = data.present
     brightness = data.brightness
     if (data.ok) {
-      lastError = ""
+      if (runningWrite || !errorFromWrite) {
+        lastError = ""
+        errorFromWrite = false
+      }
     } else {
+      errorFromWrite = runningWrite
       lastError = (typeof data.error === "string" && data.error.length > 0)
         ? data.error.slice(0, 180)
         : strings.t("error.command")
@@ -129,6 +141,8 @@ BarWidget {
         root.popupOpen = !root.popupOpen
         if (root.popupOpen)
           root.refresh()
+        else
+          root.errorFromWrite = false
       } else if (mouseButton === Qt.LeftButton) {
         root.run("toggle")
       }
@@ -177,6 +191,7 @@ BarWidget {
             text: modelData === 0 ? strings.t("panel.off") : modelData + "%"
             horizontalPadding: Style.space(6)
             bordered: true
+            enabled: !root.busy
             selected: root.present && root.brightness === modelData
             onClicked: root.run("dim", modelData)
           }

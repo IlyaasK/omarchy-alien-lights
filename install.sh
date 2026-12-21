@@ -4,7 +4,7 @@
 set -euo pipefail
 
 repo_dir=$(unset CDPATH; cd -- "$(dirname -- "$0")" && pwd)
-bin_dir=${XDG_BIN_HOME:-"$HOME/.local/bin"}
+bin_dir="$HOME/.local/bin"
 plugin_id=ilyaas.alien-lights
 plugin_dir="$HOME/.config/omarchy/plugins/$plugin_id"
 rule_file=/etc/udev/rules.d/60-alienware-aw-elc.rules
